@@ -4,7 +4,8 @@ Functional components for measuring synaptic operations (SynOps).
 A synaptic operation occurs when a spike propagates through a synapse. For a
 linear layer, each firing neuron triggers one multiply-accumulate per output
 neuron. For a convolutional layer, each firing activation triggers one MAC per
-output channel per kernel element (divided by the number of groups).
+output channel of its group and per output position whose receptive field
+contains it.
 
 This metric is commonly used in neuromorphic computing to quantify computational
 cost and energy efficiency of SNNs.
@@ -52,9 +53,10 @@ def conv_synops_accumulator(
     """
     Count synaptic operations for a 2-D convolutional layer.
 
-    Each firing activation at any spatial position triggers
-    ``out_channels * kernel_h * kernel_w / groups`` multiply-accumulate
-    operations.
+    Each firing activation triggers one multiply-accumulate operation per
+    output channel of its group and per output position whose receptive field
+    contains it. The count therefore depends on the stride, padding, dilation
+    and groups of the layer, and is lower near the borders of the input.
 
     Parameters:
         z (torch.Tensor): Spike tensor from the preceding spiking layer.
@@ -67,13 +69,25 @@ def conv_synops_accumulator(
     """
     if state is None:
         state = 0
-    kH, kW = (
-        layer.kernel_size
-        if isinstance(layer.kernel_size, tuple)
-        else (layer.kernel_size, layer.kernel_size)
+    # Convolving the spikes with an all-ones kernel of the same geometry counts,
+    # for every output, the spiking inputs in its receptive field: the exact
+    # number of multiply-accumulates triggered by the spikes. The count stays
+    # differentiable with respect to the spikes, as for linear layers.
+    if not z.is_floating_point():
+        z = z.float()
+    ones = torch.ones_like(layer.weight, dtype=z.dtype)
+    if layer.padding_mode != "zeros":
+        # Non-zero padding modes read real (wrapped or reflected) inputs
+        z = nn.functional.pad(
+            z, layer._reversed_padding_repeated_twice, mode=layer.padding_mode
+        )
+        padding = 0
+    else:
+        padding = layer.padding
+    count = nn.functional.conv2d(
+        z, ones, None, layer.stride, padding, layer.dilation, layer.groups
     )
-    fan_out = layer.out_channels * kH * kW // layer.groups
-    return state + z.sum() * fan_out
+    return state + count.sum()
 
 
 def synops_accumulator(
