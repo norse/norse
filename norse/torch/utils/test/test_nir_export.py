@@ -267,3 +267,36 @@ def test_lif_box_scalar_tau_mem_inv():
     assert np.allclose(node.tau, 1.0 / 50.0)
     assert np.allclose(node.v_threshold, 0.1)
     assert node.r.shape == (1,)
+
+
+def test_li_per_neuron_parameters():
+    # Per-neuron time constants: r and w_in must follow the parameter shape,
+    # not the shape of the scalar v_leak.
+    p = norse.LIParameters(
+        tau_mem_inv=torch.full((4,), 50.0),
+        tau_syn_inv=torch.full((4,), 100.0),
+    )
+    m = norse.LICell(p)
+    node = norse.to_nir(m, type_check=False)
+    assert isinstance(node, nir.CubaLI)
+    assert np.allclose(node.tau_mem, 1.0 / 50.0)
+    assert np.allclose(node.tau_syn, 1.0 / 100.0)
+    assert node.r.shape == (4,)
+    assert node.w_in.shape == (4,)
+    assert node.v_leak.shape == (4,)
+
+
+def test_li_scalar_tau_mem_inv():
+    # The exported shape has to come from broadcasting all parameters,
+    # not from tau_mem_inv alone.
+    p = norse.LIParameters(
+        tau_mem_inv=torch.as_tensor(50.0),
+        tau_syn_inv=torch.as_tensor(100.0),
+        v_leak=torch.zeros(3),
+    )
+    m = norse.LICell(p)
+    node = norse.to_nir(m, type_check=False)
+    assert isinstance(node, nir.CubaLI)
+    assert node.tau_mem.shape == (3,)
+    assert node.tau_syn.shape == (3,)
+    assert node.r.shape == (3,)
