@@ -13,6 +13,8 @@ import norse
 def _align_shapes(
     a: torch.Tensor, shape: torch.Size, message: str = ""
 ) -> torch.Tensor:
+    # Parameters are converted to numpy arrays, which requires host memory
+    a = a.cpu()
     if a.numel() == 1:
         return a.repeat(shape)
     if not a.shape == shape:
@@ -35,13 +37,13 @@ def _norse_to_nir_mapping_dict(
 
     def _map_conv2d(module: torch.nn.Conv2d):
         bias = (
-            module.bias.detach().numpy()
+            module.bias.detach().cpu().numpy()
             if module.bias is not None
             else np.zeros(module.weight.shape[0], dtype=np.float32)
         )
         return nir.Conv2d(
             input_shape=None,
-            weight=module.weight.detach().numpy(),
+            weight=module.weight.detach().cpu().numpy(),
             bias=bias,
             stride=module.stride,
             padding=module.padding,
@@ -54,9 +56,9 @@ def _norse_to_nir_mapping_dict(
     def _map_conv1d(module: torch.nn.Conv1d):
         return nir.Conv1d(
             input_shape=None,
-            weight=module.weight.detach().numpy(),
+            weight=module.weight.detach().cpu().numpy(),
             bias=(
-                module.bias.detach().numpy()
+                module.bias.detach().cpu().numpy()
                 if module.bias is not None
                 else np.zeros(module.weight.shape[0])
             ),
@@ -70,10 +72,10 @@ def _norse_to_nir_mapping_dict(
 
     def _map_linear(module: torch.nn.Linear):
         if module.bias is None:
-            return nir.Linear(module.weight.detach().numpy())
+            return nir.Linear(module.weight.detach().cpu().numpy())
         else:
             return nir.Affine(
-                module.weight.detach().numpy(), module.bias.detach().numpy()
+                module.weight.detach().cpu().numpy(), module.bias.detach().cpu().numpy()
             )
 
     norse_map[torch.nn.Linear] = _map_linear
@@ -150,8 +152,8 @@ def _norse_to_nir_mapping_dict(
                 module.p.tau_syn_inv.detach(), shape, "tau_syn"
             ).numpy(),  # Invert time constant
             v_leak=_align_shapes(module.p.v_leak.detach(), shape, "v_leak").numpy(),
-            r=np.ones_like(module.p.v_leak.detach().numpy()),
-            w_in=np.ones_like(module.p.v_leak.detach().numpy()),
+            r=np.ones_like(module.p.v_leak.detach().cpu().numpy()),
+            w_in=np.ones_like(module.p.v_leak.detach().cpu().numpy()),
         )
 
     norse_map[norse.torch.LICell] = _map_leaky_integrator
@@ -258,6 +260,8 @@ def to_nir(
     return nirtorch.torch_to_nir(
         module=module,
         module_map=mapping_dict,
+        # nirtorch's default mappings would otherwise take precedence over ours
+        default_dict=None,
         type_check=type_check,
         stateful_modules=stateful_modules,
         concrete_args={"state": None},

@@ -267,3 +267,26 @@ def test_lif_box_scalar_tau_mem_inv():
     assert np.allclose(node.tau, 1.0 / 50.0)
     assert np.allclose(node.v_threshold, 0.1)
     assert node.r.shape == (1,)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No CUDA device available")
+@pytest.mark.parametrize(
+    "model",
+    [
+        lambda: norse.SequentialState(torch.nn.Linear(3, 4), norse.LIFBoxCell()),
+        lambda: norse.SequentialState(
+            torch.nn.Linear(3, 4, bias=False), norse.LIFCell()
+        ),
+        lambda: norse.SequentialState(torch.nn.Linear(3, 4), norse.LICell()),
+        lambda: norse.SequentialState(torch.nn.Linear(3, 4), norse.LIBoxCell()),
+        lambda: norse.SequentialState(torch.nn.Conv2d(2, 4, 3), norse.IAFCell()),
+        lambda: norse.SequentialState(torch.nn.Conv1d(2, 4, 3, bias=False)),
+    ],
+)
+def test_export_cuda_model(model):
+    # Parameters of a model on the GPU must be copied to the host before
+    # being converted to numpy arrays.
+    graph = norse.to_nir(model().to("cuda"), type_check=False)
+    for node in graph.nodes.values():
+        for value in vars(node).values():
+            assert not isinstance(value, torch.Tensor)
