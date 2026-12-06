@@ -139,7 +139,11 @@ def _norse_to_nir_mapping_dict(
     norse_map[norse.torch.LIFCell] = _map_cuba_lif
 
     def _map_leaky_integrator(module: norse.torch.LICell):
-        shape = module.p.tau_mem_inv.shape
+        shape = torch.broadcast_shapes(
+            module.p.tau_mem_inv.shape,
+            module.p.tau_syn_inv.shape,
+            module.p.v_leak.shape,
+        )
         return nir.CubaLI(
             tau_mem=time_scaling_factor
             / _align_shapes(
@@ -150,8 +154,8 @@ def _norse_to_nir_mapping_dict(
                 module.p.tau_syn_inv.detach(), shape, "tau_syn"
             ).numpy(),  # Invert time constant
             v_leak=_align_shapes(module.p.v_leak.detach(), shape, "v_leak").numpy(),
-            r=np.ones_like(module.p.v_leak.detach().numpy()),
-            w_in=np.ones_like(module.p.v_leak.detach().numpy()),
+            r=np.ones(tuple(shape), dtype=np.float32),
+            w_in=np.ones(tuple(shape), dtype=np.float32),
         )
 
     norse_map[norse.torch.LICell] = _map_leaky_integrator
