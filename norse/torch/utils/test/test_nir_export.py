@@ -267,3 +267,22 @@ def test_lif_box_scalar_tau_mem_inv():
     assert np.allclose(node.tau, 1.0 / 50.0)
     assert np.allclose(node.v_threshold, 0.1)
     assert node.r.shape == (1,)
+
+
+def test_lif_box_broadcastable_parameters():
+    # (3,) and (2, 3) broadcast to (2, 3) but cannot be viewed as each other:
+    # the export must broadcast instead of failing.
+    p = norse.LIFBoxParameters(
+        tau_mem_inv=torch.full((3,), 100.0), v_th=torch.ones(2, 3)
+    )
+    node = norse.to_nir(norse.LIFBoxCell(p), type_check=False)
+    assert isinstance(node, nir.LIF)
+    assert node.tau.shape == (2, 3)
+    assert np.allclose(node.tau, 1.0 / 100.0)
+
+
+def test_align_shapes_raises_on_incompatible_shapes():
+    from norse.torch.utils.export_nir import _align_shapes
+
+    with pytest.raises(ValueError, match="tau"):
+        _align_shapes(torch.ones(4), torch.Size([3]), "tau")
