@@ -235,7 +235,7 @@ def from_spiking_wavelet(wavelet) -> nir.NIRGraph:
 
     conn = polarity_rows(
         connectivity_matrix(
-            analysis.n_channels, prescale=wavelet.channel_prescale().numpy()
+            analysis.n_channels, prescale=wavelet.channel_prescale().cpu().numpy()
         )
     )
     nodes["connectivity"] = nir.Affine(
@@ -244,10 +244,10 @@ def from_spiking_wavelet(wavelet) -> nir.NIRGraph:
     edges.append((terminal, "connectivity"))
 
     nodes["lif"] = nir.LIF(
-        tau=_per_pair(wavelet.mu_mem.detach().numpy()),
+        tau=_per_pair(wavelet.mu_mem.detach().cpu().numpy()),
         r=np.ones(n_out, dtype=np.float32),
         v_leak=np.zeros(n_out, dtype=np.float32),
-        v_threshold=_per_pair(wavelet.threshold.detach().numpy()),
+        v_threshold=_per_pair(wavelet.threshold.detach().cpu().numpy()),
         v_reset=np.zeros(n_out, dtype=np.float32),
     )
     edges.append(("connectivity", "lif"))

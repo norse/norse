@@ -201,3 +201,13 @@ def test_imported_passthrough_lane_is_stable():
         value = out[0] if isinstance(out, tuple) else out
         assert torch.all(torch.isfinite(torch.as_tensor(value)))
         assert torch.all(torch.as_tensor(value).abs() < 1e3)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No CUDA device available")
+@pytest.mark.parametrize(
+    "cls", [DifferenceOfExponentials, SpikingDifferenceOfExponentials]
+)
+def test_to_nir_from_cuda(cls):
+    # Parameters on the GPU must be copied to the host before conversion
+    graph = cls().to("cuda").to_nir()
+    assert isinstance(graph, nir.NIRGraph)
