@@ -15,15 +15,18 @@ def _align_shapes(
 ) -> torch.Tensor:
     if a.numel() == 1:
         return a.repeat(shape)
-    if not a.shape == shape:
-        try:
-            return a.view(shape)
-        except RuntimeError:
-            logging.error(
-                f"Could not align shapes {a.shape} and {shape} of parameter {message}"
-            )
-    else:
+    if a.shape == shape:
         return a
+    try:
+        return torch.broadcast_to(a, shape)
+    except RuntimeError:
+        pass
+    try:
+        return a.view(shape)
+    except RuntimeError:
+        raise ValueError(
+            f"Could not align shapes {a.shape} and {shape} of parameter {message}"
+        )
 
 
 def _norse_to_nir_mapping_dict(
