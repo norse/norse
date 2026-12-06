@@ -59,6 +59,11 @@ pip install norse
 </pre></div></td><td><a href="https://pypi.org/" title="PyPi">Pip</a></td>
 </tr>
 <tr>
+<td>With uv</td><td><div class="highlight highlight-source-shell"><pre>
+uv pip install norse
+</pre></div></td><td><a href="https://docs.astral.sh/uv/" title="uv">uv</a></td>
+</tr>
+<tr>
 <td>From source</td><td><div class="highlight highlight-source-shell"><pre>
 pip install -qU git+https://github.com/norse/norse
 </pre></div></td><td><a href="https://pypi.org/" title="PyPi">Pip</a>, <a href="https://pytorch.org/get-started/locally/" title="PyTorch">PyTorch</a></td>

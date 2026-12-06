@@ -28,6 +28,23 @@ Note that the following commands require access to a
 pip install norse
 ```
 
+### Installing with [`uv`](https://docs.astral.sh/uv/)
+```bash
+uv pip install norse
+```
+
+When working from a source checkout, install the project in editable mode with:
+
+```bash
+uv pip install -e .
+```
+
+To install the test dependency group as well, use:
+
+```bash
+uv pip install --group test -e .
+```
+
 ### Installing from [Conda](https://docs.conda.io/en/latest/)
 ```bash
 conda install -c norse norse
