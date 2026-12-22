@@ -47,22 +47,50 @@ def covariance_matrix(
     cxx = lambda1 * phi.cos() ** 2 + lambda2 * phi.sin() ** 2
     cxy = (lambda1 - lambda2) * phi.cos() * phi.sin()
     cyy = lambda1 * phi.sin() ** 2 + lambda2 * phi.cos() ** 2
-    cov = torch.ones(2, 2, device=phi.device)
-    cov[0][0] = cxx
-    cov[0][1] = cxy
-    cov[1][0] = cxy
-    cov[1][1] = cyy
+    # Build (2, 2) matrix using stack (differentiable, unlike item assignment)
+    cov = torch.stack(
+        [
+            torch.stack([cxx, cxy], dim=-1),
+            torch.stack([cxy, cyy], dim=-1),
+        ],
+        dim=-2,
+    )
+    # Squeeze singleton batch dims to match legacy (2, 2) output shape
+    while cov.dim() > 2 and cov.shape[0] == 1:
+        cov = cov.squeeze(0)
     return cov
 
 
 def derive_kernel(kernel, angle) -> torch.Tensor:
     """
-    Takes the spatial derivative at a given angle
+    Takes the spatial derivative at a given angle using numerical approximation.
+
+    .. deprecated::
+        Use the analytical derivative in :func:`spatial_receptive_field` instead,
+        which is exact and fully differentiable.
     """
     dirx = torch.cos(angle)
     diry = torch.sin(angle)
     grady, gradx = torch.gradient(kernel)
     return dirx * gradx + diry * grady
+
+
+def _hermite_polynomial(n: int, x: torch.Tensor) -> torch.Tensor:
+    """Compute the probabilist's Hermite polynomial He_n(x) via recurrence.
+
+    He_0(x) = 1, He_1(x) = x, He_{n+1}(x) = x * He_n(x) - n * He_{n-1}(x)
+    """
+    if n == 0:
+        return torch.ones_like(x)
+    if n == 1:
+        return x
+    he_prev = torch.ones_like(x)
+    he_curr = x
+    for k in range(1, n):
+        he_next = x * he_curr - k * he_prev
+        he_prev = he_curr
+        he_curr = he_next
+    return he_curr
 
 
 def calculate_normalization(dx: int, scale: float, gamma: float = 1):
@@ -153,9 +181,13 @@ def spatial_receptive_field(
     dx: int = 0,
     dy: int = 0,
     domain: float = 10,
+    gamma: float = 1.0,
 ) -> torch.Tensor:
     """
     Creates a (size x size) receptive field kernel at a given scale, angle and ratio with respect to x and y derivatives.
+
+    Derivatives are computed analytically using Hermite polynomials along the
+    principal axes of the Gaussian, which is exact and fully differentiable.
 
     Arguments:
       scale (torch.Tensor): The scale of the field. Defaults to 2.5
@@ -164,15 +196,69 @@ def spatial_receptive_field(
       x (torch.Tensor): The receptive's field center position in x-axis
       y (torch.Tensor): The receptive's field center position in y-axis
       size (int): The size of the square kernel in pixels
-      dx (int): The x-th derivative of the field
-      dy (int): The y-th derivative of the field
+      dx (int): The x-th derivative of the field (along the major axis)
+      dy (int): The y-th derivative of the field (along the minor axis)
       domain (float): The initial coordinates from which the field is sampled. Defaults to 8 (sampling -8 to 8).
+      gamma (float): Scale normalization parameter. gamma=1 gives full scale normalization, gamma=0 gives none.
     """
-    angle = torch.as_tensor(angle)
-    c = covariance_matrix(ratio, 1 / ratio, angle) * scale
-    k = gaussian_kernel(size, c, x, y, domain=domain)
-    k = k / k.sum()
-    return derive_spatial_receptive_field_single(k, scale, angle, dx, dy)
+    scale = torch.as_tensor(scale, dtype=torch.float32)
+    angle = torch.as_tensor(angle, dtype=torch.float32)
+    ratio = torch.as_tensor(ratio, dtype=torch.float32)
+    x = torch.as_tensor(x, dtype=torch.float32)
+    y = torch.as_tensor(y, dtype=torch.float32)
+    dx = int(dx)
+    dy = int(dy)
+
+    device = scale.device
+
+    # Eigenvalues of the covariance matrix along principal axes.
+    # covariance_matrix(ratio, 1/ratio, angle) * scale has eigenvalues
+    # ratio^2 * scale (major) and scale / ratio^2 (minor).
+    lambda1 = ratio**2 * scale
+    lambda2 = scale / ratio**2
+
+    # Coordinate grid centered on the receptive field
+    a = torch.linspace(-domain, domain, size, device=device, dtype=torch.float32)
+    xs, ys = torch.meshgrid(a, a, indexing="xy")
+    xs = xs - x
+    ys = ys - y
+
+    # Project onto principal axes (eigenvectors of the covariance matrix)
+    cos_a = torch.cos(angle)
+    sin_a = torch.sin(angle)
+    p1 = cos_a * xs + sin_a * ys  # major axis projection
+    p2 = -sin_a * xs + cos_a * ys  # minor axis projection
+
+    # Unnormalized Gaussian: exp(-1/2 * (p1^2/lambda1 + p2^2/lambda2))
+    gaussian = torch.exp(-0.5 * (p1**2 / lambda1 + p2**2 / lambda2))
+    gaussian_sum = gaussian.sum()
+
+    if dx == 0 and dy == 0:
+        return gaussian / gaussian_sum
+
+    # Analytical derivative via Hermite polynomials along principal axes.
+    # D_{d1}^dx D_{d2}^dy G = G * (-1)^(dx+dy) * He_dx(p1/sqrt(lambda1))
+    #   * He_dy(p2/sqrt(lambda2)) * lambda1^(-dx/2) * lambda2^(-dy/2)
+    sqrt_l1 = torch.sqrt(lambda1)
+    sqrt_l2 = torch.sqrt(lambda2)
+    hermite1 = _hermite_polynomial(dx, p1 / sqrt_l1)
+    hermite2 = _hermite_polynomial(dy, p2 / sqrt_l2)
+
+    derivative = (
+        gaussian
+        * hermite1
+        * hermite2
+        * ((-1) ** (dx + dy))
+        * lambda1 ** (-dx / 2.0)
+        * lambda2 ** (-dy / 2.0)
+    )
+
+    # Normalize by the original Gaussian sum (matches k / k.sum() then derive)
+    derivative = derivative / gaussian_sum
+
+    # Apply scale normalization from Lindeberg's theory
+    norm = calculate_normalization(dx + dy, scale, gamma)
+    return derivative * norm
 
 
 def _extract_derivatives(
@@ -202,12 +288,12 @@ def spatial_parameters(
     angles: torch.Tensor,
     ratios: torch.Tensor,
     derivatives: Union[int, List[Tuple[int, int]]],
-    x: torch.Tensor = torch.tensor([0.0]),
-    y: torch.Tensor = torch.tensor([0.0]),
+    x: Optional[torch.Tensor] = None,
+    y: Optional[torch.Tensor] = None,
     include_replicas: bool = False,
 ) -> torch.Tensor:
     """
-    Combines the parameters of scales, angles, ratios, xand y coordinates of the center of the rf and derivatives as cartesian products
+    Combines the parameters of scales, angles, ratios, x and y coordinates of the center of the rf and derivatives as cartesian products
     to produce a set of parameters for spatial receptive fields.
 
     Arguments:
@@ -215,10 +301,16 @@ def spatial_parameters(
         angles (torch.Tensor): The angles of the receptive fields
         ratios (torch.Tensor): The ratios of the receptive fields
         derivatives (Union[int, List[Tuple[int, int]]): The derivatives of the receptive fields
-        x (torch.Tensor): The x-shift of the receptive field center
-        y (torch.Tensor): The y-shift of the receptive field center
+        x (Optional[torch.Tensor]): The x-shift of the receptive field center. Defaults to None (centered at 0).
+        y (Optional[torch.Tensor]): The y-shift of the receptive field center. Defaults to None (centered at 0).
         include_replicas (bool): If True, includes replicas of the receptive field for ratio 1 (they are symmetric under rotation). Defaults to False.
     """
+    scales = torch.as_tensor(scales)
+    angles = torch.as_tensor(angles, device=scales.device)
+    ratios = torch.as_tensor(ratios, device=scales.device)
+    x = torch.as_tensor(x if x is not None else [0.0], device=scales.device)
+    y = torch.as_tensor(y if y is not None else [0.0], device=scales.device)
+
     if include_replicas or not (ratios == 1).any():
         parameters = torch.cartesian_prod(scales, angles, ratios, x, y)
     else:
@@ -248,26 +340,94 @@ def spatial_receptive_fields_with_derivatives(
     combinations: torch.Tensor,
     size: int,
     domain: float = 1,
+    gamma: float = 1.0,
 ) -> torch.Tensor:
     r"""
     Creates a number of receptive fields based on the spatial parameters and size of the receptive field.
+
+    This is a vectorized implementation that computes all receptive fields in
+    parallel rather than looping over each parameter row.
+
+    Arguments:
+        combinations (torch.Tensor): Tensor of shape (n, 7) where each row is
+            (scale, angle, ratio, x, y, dx, dy).
+        size (int): The size of the square kernel in pixels.
+        domain (float): The domain of the receptive field. Defaults to 1.
+        gamma (float): Scale normalization parameter. Defaults to 1.0.
+
+    Returns:
+        torch.Tensor: Tensor of shape (n, size, size) containing the receptive fields.
     """
-    return torch.stack(
-        [
-            spatial_receptive_field(
-                scale=p[0],
-                angle=p[1],
-                ratio=p[2],
-                x=p[3],
-                y=p[4],
-                size=size,
-                dx=p[5],
-                dy=p[6],
-                domain=domain,
-            )
-            for p in combinations
-        ]
-    )
+    combinations = torch.as_tensor(combinations, dtype=torch.float32)
+    n = combinations.shape[0]
+    device = combinations.device
+
+    scales = combinations[:, 0]
+    angles = combinations[:, 1]
+    ratios = combinations[:, 2]
+    xs_center = combinations[:, 3]
+    ys_center = combinations[:, 4]
+    dxs = combinations[:, 5].long()
+    dys = combinations[:, 6].long()
+
+    # Eigenvalues along principal axes: (n,)
+    lambda1 = ratios**2 * scales
+    lambda2 = scales / ratios**2
+    sqrt_l1 = torch.sqrt(lambda1).view(n, 1, 1)
+    sqrt_l2 = torch.sqrt(lambda2).view(n, 1, 1)
+    l1 = lambda1.view(n, 1, 1)
+    l2 = lambda2.view(n, 1, 1)
+
+    # Coordinate grid: (size, size)
+    a = torch.linspace(-domain, domain, size, device=device, dtype=torch.float32)
+    grid_x, grid_y = torch.meshgrid(a, a, indexing="xy")
+
+    # Broadcast to (n, size, size)
+    cos_a = torch.cos(angles).view(n, 1, 1)
+    sin_a = torch.sin(angles).view(n, 1, 1)
+    xs = grid_x.unsqueeze(0) - xs_center.view(n, 1, 1)
+    ys = grid_y.unsqueeze(0) - ys_center.view(n, 1, 1)
+
+    # Project onto principal axes: (n, size, size)
+    p1 = cos_a * xs + sin_a * ys
+    p2 = -sin_a * xs + cos_a * ys
+
+    # Unnormalized Gaussian: (n, size, size)
+    gaussian = torch.exp(-0.5 * (p1**2 / l1 + p2**2 / l2))
+    gaussian_sum = gaussian.sum(dim=(1, 2), keepdim=True)  # (n, 1, 1)
+
+    # Compute result per unique (dx, dy) group to vectorize Hermite polynomials
+    result = torch.zeros(n, size, size, device=device, dtype=torch.float32)
+    derivative_pairs = torch.stack([dxs, dys], dim=1)
+    unique_pairs = torch.unique(derivative_pairs, dim=0)
+
+    for pair in unique_pairs:
+        dx_int = int(pair[0])
+        dy_int = int(pair[1])
+        mask = (dxs == pair[0]) & (dys == pair[1])
+        idx = mask.nonzero(as_tuple=True)[0]
+
+        if dx_int == 0 and dy_int == 0:
+            result[idx] = gaussian[idx] / gaussian_sum[idx]
+            continue
+
+        hermite1 = _hermite_polynomial(dx_int, p1[idx] / sqrt_l1[idx])
+        hermite2 = _hermite_polynomial(dy_int, p2[idx] / sqrt_l2[idx])
+
+        derivative = (
+            gaussian[idx]
+            * hermite1
+            * hermite2
+            * ((-1) ** (dx_int + dy_int))
+            * l1[idx] ** (-dx_int / 2.0)
+            * l2[idx] ** (-dy_int / 2.0)
+        )
+        derivative = derivative / gaussian_sum[idx]
+
+        norm = calculate_normalization(dx_int + dy_int, scales[idx], gamma)
+        result[idx] = derivative * norm.view(-1, 1, 1)
+
+    return result
 
 
 def temporal_scale_distribution(
@@ -302,19 +462,3 @@ def temporal_scale_distribution(
     else:
         max_scale = (c ** (2 * (n_scales - 1))) * min_scale
     return geometric_variance_ladder(n_scales, c, max_scale).sqrt()
-
-
-def spatio_temporal_parameters(
-    scales: torch.Tensor,
-    angles: torch.Tensor,
-    ratios: torch.Tensor,
-    derivatives: Union[int, List[Tuple[int, int]]],
-    temporal_scales: torch.Tensor,
-    include_replicas: bool = False,
-) -> torch.Tensor:
-    """
-    Combines the parameters of scales, angles, ratios and derivatives as cartesian products
-    to produce a set of parameters for spatial receptive fields.
-    """
-    p = spatial_parameters(scales, angles, ratios, derivatives, include_replicas)
-    return torch.cartesian_prod(p, temporal_scales)
