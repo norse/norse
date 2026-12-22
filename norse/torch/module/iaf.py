@@ -32,17 +32,11 @@ class IAFCell(SNNCell):
         super().__init__(iaf_feed_forward_step, self.initial_state, p, dt)
 
     def initial_state(self, input_tensor: torch.Tensor) -> IAFFeedForwardState:
-        state = IAFFeedForwardState(
-            # v=torch.full(
-            #     input_tensor.shape,
-            #     self.p.v_reset.detach(),
-            #     device=input_tensor.device,
-            #     dtype=torch.float32,
-            # ),
-            v=self.p.v_reset.to(input_tensor.device)
-        )
-        state.v.requires_grad = True
-        return state
+        # clone, so that the parameters shared between modules are not modified
+        v = self.p.v_reset.to(input_tensor.device).clone()
+        if not v.requires_grad:
+            v.requires_grad = True
+        return IAFFeedForwardState(v=v)
 
 
 class IAF(SNN):
@@ -69,14 +63,8 @@ class IAF(SNN):
         super().__init__(iaf_feed_forward_step, self.initial_state, p, dt)
 
     def initial_state(self, input_tensor: torch.Tensor) -> IAFFeedForwardState:
-        state = IAFFeedForwardState(
-            # v=torch.full(
-            #     input_tensor.shape,
-            #     self.p.v_reset.detach(),
-            #     device=input_tensor.device,
-            #     dtype=torch.float32,
-            # ),
-            v=self.p.v_reset
-        )
-        state.v.requires_grad = True
-        return state
+        # clone, so that the parameters shared between modules are not modified
+        v = self.p.v_reset.to(input_tensor.device).clone()
+        if not v.requires_grad:
+            v.requires_grad = True
+        return IAFFeedForwardState(v=v)
