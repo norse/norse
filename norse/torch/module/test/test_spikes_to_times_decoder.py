@@ -94,6 +94,9 @@ def test_backward():
 @pytest.mark.skipif(
     platform.system() == "Windows", reason="torch.compile not supported on Windows"
 )
+@pytest.mark.skipif(
+    not hasattr(torch.jit, "trace_module"), reason="PyTorch 2.16 removed torch.jit.trace"
+)
 def test_jit():
     test_input = torch.zeros((2, 1, 1))
     test_input[1, :, :] = 1.0

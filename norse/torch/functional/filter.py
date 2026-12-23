@@ -12,15 +12,7 @@ where smoothing factor
 import torch
 
 
-@torch.jit.script
-def _exp_filter_step_jit(
-    old_value: torch.Tensor, new_value: torch.Tensor, parameter: float
-) -> torch.Tensor:
-    value_new = parameter * old_value + new_value
-    return value_new
-
-
 def exp_filter_step(
     old_value: torch.Tensor, new_value: torch.Tensor, parameter: float
 ) -> torch.Tensor:
-    return _exp_filter_step_jit(old_value, new_value, parameter)
+    return float(parameter) * old_value + new_value
